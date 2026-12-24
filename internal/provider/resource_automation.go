@@ -1,9 +1,11 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/Fabianoshz/terraform-provider-homeassistant/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -18,6 +20,7 @@ import (
 var (
 	_ resource.Resource                   = &AutomationResource{}
 	_ resource.ResourceWithValidateConfig = &AutomationResource{}
+	_ resource.ResourceWithImportState    = &AutomationResource{}
 )
 
 type AutomationResource struct {
@@ -45,9 +48,9 @@ func (r *AutomationResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"alias":       schema.StringAttribute{Required: true, Description: "Display name of the automation."},
 			"description": schema.StringAttribute{Optional: true, Computed: true, Description: "Description of what the automation does."},
 			"mode":        schema.StringAttribute{Optional: true, Computed: true, Description: "Automation mode: single, restart, queued, or parallel. Defaults to single."},
-			"trigger":   schema.StringAttribute{Optional: true, Description: "JSON-encoded list of triggers. Required unless blueprint_path is set; conflicts with blueprint_path."},
-			"condition": schema.StringAttribute{Optional: true, Computed: true, Description: "JSON-encoded list of conditions. Conflicts with blueprint_path."},
-			"action":    schema.StringAttribute{Optional: true, Description: "JSON-encoded list of actions. Required unless blueprint_path is set; conflicts with blueprint_path."},
+			"trigger":     schema.StringAttribute{Optional: true, Description: "JSON-encoded list of triggers. Required unless blueprint_path is set; conflicts with blueprint_path."},
+			"condition":   schema.StringAttribute{Optional: true, Computed: true, Description: "JSON-encoded list of conditions. Conflicts with blueprint_path."},
+			"action":      schema.StringAttribute{Optional: true, Description: "JSON-encoded list of actions. Required unless blueprint_path is set; conflicts with blueprint_path."},
 			"blueprint_path": schema.StringAttribute{
 				Optional:    true,
 				Description: "Path of the blueprint to base this automation on (relative to the automation blueprints directory, e.g. \"my_blueprint.yaml\"). Mutually exclusive with trigger/condition/action.",
@@ -56,7 +59,7 @@ func (r *AutomationResource) Schema(_ context.Context, _ resource.SchemaRequest,
 				Optional:    true,
 				Description: "JSON-encoded object mapping blueprint input names to values. Requires blueprint_path.",
 			},
-			"area_id":   schema.StringAttribute{Optional: true, Description: "Area to assign this automation to."},
+			"area_id": schema.StringAttribute{Optional: true, Description: "Area to assign this automation to."},
 			"enabled": schema.BoolAttribute{
 				Optional:    true,
 				Computed:    true,
@@ -213,6 +216,13 @@ func (r *AutomationResource) Delete(ctx context.Context, req resource.DeleteRequ
 	}
 }
 
+// ImportState adopts an existing automation into Terraform state by its id
+// (the automation's numeric id, e.g. "1672932106624"). Read then populates the
+// rest of the attributes from Home Assistant.
+func (r *AutomationResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resource.ImportStatePassthroughID(ctx, path.Root("id"), req, resp)
+}
+
 func automationToModel(a *client.Automation) AutomationModel {
 	mode := a.Mode
 	if mode == "" {
@@ -290,16 +300,31 @@ func modelToAutomation(m AutomationModel) (*client.Automation, error) {
 	return a, nil
 }
 
+// canonicalizeJSON serializes v exactly as Terraform's jsonencode does: object
+// keys sorted, no HTML escaping (<, >, & left as-is), compact, no trailing
+// newline. Keeping provider state in this form means it matches HCL config
+// written via jsonencode, so resources round-trip and import without spurious
+// drift even when Home Assistant stores keys in a different order.
+func canonicalizeJSON(v any) (string, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(buf.String(), "\n"), nil
+}
+
 func normalizeJSON(raw json.RawMessage) string {
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return string(raw)
 	}
-	b, err := json.Marshal(v)
+	s, err := canonicalizeJSON(v)
 	if err != nil {
 		return string(raw)
 	}
-	return string(b)
+	return s
 }
 
 func boolPtrValue(b *bool) types.Bool {
@@ -321,7 +346,15 @@ func rawToString(raw json.RawMessage, fallback string) string {
 	if len(raw) == 0 || string(raw) == "null" {
 		return fallback
 	}
-	return string(raw)
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return string(raw)
+	}
+	s, err := canonicalizeJSON(v)
+	if err != nil {
+		return string(raw)
+	}
+	return s
 }
 
 func parseRawJSON(s, field string) (json.RawMessage, error) {

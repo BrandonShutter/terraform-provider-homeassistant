@@ -6,6 +6,7 @@ import (
 
 	"github.com/Fabianoshz/terraform-provider-homeassistant/internal/client"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
@@ -15,7 +16,10 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
-var _ resource.Resource = &EntityResource{}
+var (
+	_ resource.Resource                = &EntityResource{}
+	_ resource.ResourceWithImportState = &EntityResource{}
+)
 
 type EntityResource struct {
 	client *client.Client
@@ -54,10 +58,10 @@ func (r *EntityResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				},
 			},
 			"device_id": schema.StringAttribute{
-				Required:    true,
-				Description: "The ID of the device this entity belongs to.",
+				Computed:    true,
+				Description: "The device this entity belongs to, read from the registry. Null for entities with no device (helpers, template sensors, sun/weather/zone, etc.).",
 				PlanModifiers: []planmodifier.String{
-					stringplanmodifier.RequiresReplace(),
+					stringplanmodifier.UseStateForUnknown(),
 				},
 			},
 			"entity_id": schema.StringAttribute{
@@ -162,10 +166,6 @@ func (r *EntityResource) Create(ctx context.Context, req resource.CreateRequest,
 		resp.Diagnostics.AddError("Entity not found", fmt.Sprintf("Entity %q does not exist in the registry.", plan.EntityID.ValueString()))
 		return
 	}
-	if existing.DeviceID == nil || *existing.DeviceID != plan.DeviceID.ValueString() {
-		resp.Diagnostics.AddError("Entity does not belong to device", fmt.Sprintf("Entity %q does not belong to device %q.", plan.EntityID.ValueString(), plan.DeviceID.ValueString()))
-		return
-	}
 
 	update := r.toUpdate(ctx, plan, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
@@ -199,7 +199,7 @@ func (r *EntityResource) Read(ctx context.Context, req resource.ReadRequest, res
 		resp.Diagnostics.AddError("Failed to read entity", err.Error())
 		return
 	}
-	if entry == nil || entry.DeviceID == nil || *entry.DeviceID != state.DeviceID.ValueString() {
+	if entry == nil {
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -281,6 +281,13 @@ func (r *EntityResource) Delete(ctx context.Context, req resource.DeleteRequest,
 			_ = r.client.SetEntityExposure(ctx, state.EntityID.ValueString(), current, false)
 		}
 	}
+}
+
+// ImportState adopts an existing entity into state by its entity_id (e.g.
+// "light.kitchen"). Read then populates device_id and the customizable fields
+// from the entity registry. Works for entities with or without a device.
+func (r *EntityResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	resource.ImportStatePassthroughID(ctx, path.Root("entity_id"), req, resp)
 }
 
 func (r *EntityResource) toUpdate(ctx context.Context, m EntityResourceModel, diags *diag.Diagnostics) client.EntityUpdate {
