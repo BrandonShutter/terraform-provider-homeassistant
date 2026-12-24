@@ -93,20 +93,20 @@ func (c *Client) dial(ctx context.Context) (*websocket.Conn, error) {
 }
 
 type Device struct {
-	ID            string      `json:"id"`
-	Name          string      `json:"name"`
-	NameByUser    *string     `json:"name_by_user"`
-	Manufacturer  *string     `json:"manufacturer"`
-	Model         *string     `json:"model"`
-	AreaID        *string     `json:"area_id"`
-	ConfigEntries []string    `json:"config_entries"`
+	ID            string     `json:"id"`
+	Name          string     `json:"name"`
+	NameByUser    *string    `json:"name_by_user"`
+	Manufacturer  *string    `json:"manufacturer"`
+	Model         *string    `json:"model"`
+	AreaID        *string    `json:"area_id"`
+	ConfigEntries []string   `json:"config_entries"`
 	Connections   StringPairs `json:"connections"`
 	Identifiers   StringPairs `json:"identifiers"`
-	DisabledBy    *string     `json:"disabled_by"`
-	EntryType     *string     `json:"entry_type"`
-	HWVersion     *string     `json:"hw_version"`
-	SerialNumber  *string     `json:"serial_number"`
-	ViaDeviceID   *string     `json:"via_device_id"`
+	DisabledBy    *string    `json:"disabled_by"`
+	EntryType     *string    `json:"entry_type"`
+	HWVersion     *string    `json:"hw_version"`
+	SerialNumber  *string    `json:"serial_number"`
+	ViaDeviceID   *string    `json:"via_device_id"`
 }
 
 type wsResult struct {
@@ -164,6 +164,40 @@ type Automation struct {
 	AreaID       *string         `json:"-"`
 	Enabled      *bool           `json:"-"`
 	Visible      *bool           `json:"-"`
+}
+
+// UnmarshalJSON reads an automation from Home Assistant, accepting both the
+// modern plural keys (triggers/conditions/actions, HA 2024.10+) and the legacy
+// singular keys (trigger/condition/action) that older automations are still
+// stored with. Without this, importing a legacy automation silently drops its
+// trigger/condition/action. Writes still marshal the plural form, which HA
+// accepts and normalizes.
+func (a *Automation) UnmarshalJSON(data []byte) error {
+	type automationAlias Automation
+	var base automationAlias
+	if err := json.Unmarshal(data, &base); err != nil {
+		return err
+	}
+	*a = Automation(base)
+
+	var legacy struct {
+		Trigger   json.RawMessage `json:"trigger"`
+		Condition json.RawMessage `json:"condition"`
+		Action    json.RawMessage `json:"action"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if len(a.Trigger) == 0 {
+		a.Trigger = legacy.Trigger
+	}
+	if len(a.Condition) == 0 {
+		a.Condition = legacy.Condition
+	}
+	if len(a.Action) == 0 {
+		a.Action = legacy.Action
+	}
+	return nil
 }
 
 type UseBlueprint struct {
@@ -1447,6 +1481,7 @@ func (c *Client) labelCommand(ctx context.Context, cmdType string, fields map[st
 	}
 	return result.Result, nil
 }
+
 
 // StringPairs decodes device connections/identifiers. Home Assistant normally
 // sends [[string, string]], but some integrations (e.g. ha-bambulab) use a
